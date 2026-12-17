@@ -11,9 +11,7 @@ use tauri_plugin_opener::OpenerExt;
 
 const API_BASE: &str = "https://api.webrpc.cn/webrpc";
 const PORTAL_FILE: &str = "portal_accounts.json";
-const QUICK_REGISTER_FILE: &str = "quick_register.json";
-const QUICK_REGISTER_LIMIT: u32 = 2;
-const REGISTER_TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
+const REGISTER_TOTAL_TIMEOUT: Duration = Duration::from_secs(45);
 const CONSOLE_URL: &str = "https://www.webrpc.cn/controllor.html";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -49,13 +47,6 @@ struct PortalFile {
     links: Vec<PortalLink>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-struct QuickRegisterState {
-    #[serde(default)]
-    count: u32,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuickRegisterQuota {
@@ -85,55 +76,6 @@ fn save_portal_file(data: &PortalFile) -> Result<(), String> {
     let text =
         serde_json::to_string_pretty(data).map_err(|err| format!("序列化控制台账户失败: {err}"))?;
     fs::write(&path, text).map_err(|err| format!("写入控制台账户失败: {err}"))?;
-    Ok(())
-}
-
-fn quick_register_path() -> Result<PathBuf, String> {
-    Ok(storage::app_data_dir()?.join(QUICK_REGISTER_FILE))
-}
-
-fn load_quick_register_state() -> Result<QuickRegisterState, String> {
-    let path = quick_register_path()?;
-    if !path.exists() {
-        return Ok(QuickRegisterState::default());
-    }
-    let raw = fs::read_to_string(&path).map_err(|err| format!("读取一键注册次数失败: {err}"))?;
-    if raw.trim().is_empty() {
-        return Ok(QuickRegisterState::default());
-    }
-    serde_json::from_str::<QuickRegisterState>(&raw)
-        .map_err(|err| format!("解析一键注册次数失败: {err}"))
-}
-
-fn save_quick_register_state(data: &QuickRegisterState) -> Result<(), String> {
-    let path = quick_register_path()?;
-    let text =
-        serde_json::to_string_pretty(data).map_err(|err| format!("序列化一键注册次数失败: {err}"))?;
-    fs::write(&path, text).map_err(|err| format!("写入一键注册次数失败: {err}"))?;
-    Ok(())
-}
-
-fn quick_register_quota() -> Result<QuickRegisterQuota, String> {
-    let count = load_quick_register_state()?.count;
-    let remaining = QUICK_REGISTER_LIMIT.saturating_sub(count);
-    Ok(QuickRegisterQuota {
-        count,
-        limit: QUICK_REGISTER_LIMIT,
-        remaining,
-    })
-}
-
-fn bump_quick_register_count() -> Result<(), String> {
-    let mut data = load_quick_register_state()?;
-    data.count = data.count.saturating_add(1);
-    save_quick_register_state(&data)
-}
-
-fn ensure_quick_register_allowed() -> Result<(), String> {
-    let quota = quick_register_quota()?;
-    if quota.remaining == 0 {
-        return Err("register-limit-reached".into());
-    }
     Ok(())
 }
 
@@ -237,6 +179,33 @@ fn portal_register(email: &str, password: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn portal_send_email_code(email: &str, scene: &str) -> Result<(), String> {
+    let body = serde_json::json!({
+        "__url": format!("{API_BASE}/sendEmailCode"),
+        "email": email,
+        "scene": scene,
+    });
+    post_json(&body, None)?;
+    Ok(())
+}
+
+/// 邮箱验证码注册；成功时尽量带上会话 token（后端自动登录）。
+fn portal_register_with_code(email: &str, password: &str, code: &str) -> Result<Option<String>, String> {
+    let body = serde_json::json!({
+        "__url": format!("{API_BASE}/registerWithCode"),
+        "email": email,
+        "password": password,
+        "code": code,
+    });
+    let json = post_json(&body, None)?;
+    Ok(json
+        .get("data")
+        .and_then(|d| d.get("token"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty()))
+}
+
 fn portal_login(email: &str, password: &str) -> Result<String, String> {
     let body = serde_json::json!({
         "__url": format!("{API_BASE}/login"),
@@ -333,11 +302,12 @@ fn find_portal_link(device_token: &str) -> Result<Option<PortalLink>, String> {
         .find(|item| item.device_token == token))
 }
 
-fn create_console_sso_link(email: &str, password: &str) -> Result<String, String> {
+fn create_console_sso_link(email: &str, password: &str, redirect: &str) -> Result<String, String> {
     let body = serde_json::json!({
         "__url": format!("{API_BASE}/createConsoleSsoLink"),
         "email": email,
         "password": password,
+        "redirect": redirect,
     });
     let json = post_json(&body, None)?;
     if let Some(open_url) = json
@@ -347,10 +317,16 @@ fn create_console_sso_link(email: &str, password: &str) -> Result<String, String
     {
         return Ok(open_url.to_string());
     }
+    // Fallback when older servers omit openUrl: prefer token page for renew/manage.
+    let base = if redirect == "token" {
+        "https://www.webrpc.cn/token.html"
+    } else {
+        CONSOLE_URL
+    };
     json.get("data")
         .and_then(|d| d.get("ssoToken"))
         .and_then(|v| v.as_str())
-        .map(|sso| format!("{CONSOLE_URL}?sso={sso}"))
+        .map(|sso| format!("{base}?sso={sso}"))
         .ok_or_else(|| "sso-link-missing".into())
 }
 
@@ -360,7 +336,7 @@ pub fn portal_open_console(app: AppHandle, device_token: String) -> Result<(), S
         .filter(|item| item.auto_registered)
         .ok_or_else(|| "portal-link-not-found".to_string())?;
 
-    let open_url = create_console_sso_link(&link.email, &link.portal_password)?;
+    let open_url = create_console_sso_link(&link.email, &link.portal_password, "token")?;
     app.opener()
         .open_url(open_url, None::<&str>)
         .map_err(|err| format!("open-browser-failed: {err}"))
@@ -392,7 +368,24 @@ fn refresh_expire_for_device(device_token: &str) -> Result<i64, String> {
 
 #[tauri::command]
 pub fn portal_quick_register_quota() -> Result<QuickRegisterQuota, String> {
-    quick_register_quota()
+    // 兼容旧前端：不再限制本机注册次数。
+    Ok(QuickRegisterQuota {
+        count: 0,
+        limit: 0,
+        remaining: u32::MAX,
+    })
+}
+
+#[tauri::command]
+pub fn portal_send_register_code(email: String) -> Result<(), String> {
+    let email = email.trim().to_lowercase();
+    if email.is_empty() || !email.contains('@') {
+        return Err("invalid-email".into());
+    }
+    if email.len() > 128 {
+        return Err("invalid-email".into());
+    }
+    portal_send_email_code(&email, "register")
 }
 
 #[tauri::command]
@@ -411,8 +404,40 @@ pub fn portal_refresh_expiry(device_token: String) -> Result<i64, String> {
 }
 
 #[tauri::command]
+pub fn webrpc_register_with_code(
+    app: AppHandle,
+    email: String,
+    password: String,
+    code: String,
+) -> Result<AutoRegisterResult, String> {
+    let email = email.trim().to_lowercase();
+    let password = password;
+    let code = code.trim().to_string();
+    if email.is_empty() || !email.contains('@') {
+        return Err("invalid-email".into());
+    }
+    if password.len() < 8 || password.len() > 128 {
+        return Err("invalid-password".into());
+    }
+    if code.is_empty() {
+        return Err("invalid-code".into());
+    }
+
+    let (tx, rx) = mpsc::channel();
+    let app_worker = app.clone();
+    thread::spawn(move || {
+        let result = register_with_code_inner(&app_worker, &email, &password, &code);
+        let _ = tx.send(result);
+    });
+    match rx.recv_timeout(REGISTER_TOTAL_TIMEOUT) {
+        Ok(result) => result,
+        Err(_) => Err("register-timeout".into()),
+    }
+}
+
+/// 旧版无验证码一键注册（保留命令兼容；新 UI 不再调用）。
+#[tauri::command]
 pub fn webrpc_auto_register(app: AppHandle) -> Result<AutoRegisterResult, String> {
-    ensure_quick_register_allowed()?;
     let (tx, rx) = mpsc::channel();
     let app_worker = app.clone();
     thread::spawn(move || {
@@ -420,14 +445,52 @@ pub fn webrpc_auto_register(app: AppHandle) -> Result<AutoRegisterResult, String
         let _ = tx.send(result);
     });
     match rx.recv_timeout(REGISTER_TOTAL_TIMEOUT) {
-        Ok(result) => {
-            let result = result?;
-            // Best-effort: registration already succeeded; don't fail the UI if count write fails.
-            let _ = bump_quick_register_count();
-            Ok(result)
-        }
+        Ok(result) => result,
         Err(_) => Err("register-timeout".into()),
     }
+}
+
+fn register_with_code_inner(
+    app: &AppHandle,
+    email: &str,
+    password: &str,
+    code: &str,
+) -> Result<AutoRegisterResult, String> {
+    let deadline = Instant::now() + REGISTER_TOTAL_TIMEOUT;
+
+    emit_progress(app, "register", "creating-account");
+    let maybe_session = portal_register_with_code(email, password, code)?;
+
+    emit_progress(app, "login", "signing-in");
+    let session_token = match maybe_session {
+        Some(token) => token,
+        None => portal_login(email, password)?,
+    };
+
+    emit_progress(app, "tokens", "claiming-tokens");
+    let rows = wait_for_tokens(&session_token, deadline)?;
+    let first = rows
+        .first()
+        .ok_or_else(|| "tokens-not-ready".to_string())?;
+
+    let result = AutoRegisterResult {
+        email: email.to_string(),
+        portal_password: password.to_string(),
+        device_token: first.token.clone(),
+        device_password: first.password.clone(),
+        expire_time_ms: first.expire_time_ms,
+    };
+
+    upsert_portal_link(PortalLink {
+        device_token: result.device_token.clone(),
+        email: email.to_string(),
+        portal_password: password.to_string(),
+        token_expire_ms: result.expire_time_ms,
+        auto_registered: true,
+    })?;
+
+    emit_progress(app, "done", "complete");
+    Ok(result)
 }
 
 fn auto_register_inner(app: &AppHandle) -> Result<AutoRegisterResult, String> {

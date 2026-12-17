@@ -1,0 +1,97 @@
+# 在 linux/arm64 宿主机上交叉编译 Linux amd64（避开 Apple Silicon QEMU 跑 rustc 必崩）。
+# GTK/WebKit 的 :amd64 -dev 会拉 gobject-introspection → python3:amd64，多架构装不上；
+# 策略：假包满足精确版本依赖 + apt 正常安装其余 :amd64 开发库。
+ARG BASE_IMAGE=golang:1.25-bookworm
+FROM ${BASE_IMAGE}
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    CARGO_TERM_COLOR=always \
+    CARGO_HOME=/root/.cargo \
+    RUSTUP_HOME=/root/.rustup \
+    RUSTUP_DIST_SERVER=https://rsproxy.cn \
+    RUSTUP_UPDATE_ROOT=https://rsproxy.cn/rustup \
+    PATH="/root/.cargo/bin:${PATH}" \
+    PKG_CONFIG_ALLOW_CROSS=1 \
+    PKG_CONFIG_PATH=/usr/lib/x86_64-linux-gnu/pkgconfig \
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=x86_64-linux-gnu-gcc \
+    CC_x86_64_unknown_linux_gnu=x86_64-linux-gnu-gcc \
+    CXX_x86_64_unknown_linux_gnu=x86_64-linux-gnu-g++
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential \
+        ca-certificates \
+        clang \
+        cmake \
+        crossbuild-essential-amd64 \
+        curl \
+        file \
+        git \
+        pkg-config \
+        patchelf \
+        wget \
+        libclang-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# bookworm 上 libgirepository1.0-dev:amd64 要求 gobject-introspection:amd64 (= 1.74.0-3)
+# 交叉编译不需要 amd64 的 g-ir 扫描器，用同版本假包挡住对 python3:amd64 的依赖。
+RUN dpkg --add-architecture amd64 \
+    && apt-get update \
+    && GI_VER="$(apt-cache show gobject-introspection:amd64 2>/dev/null | awk '/^Version:/{print $2; exit}')" \
+    && GI_VER="${GI_VER:-1.74.0-3}" \
+    && mkdir -p /tmp/fake-gi/DEBIAN \
+    && printf '%s\n' \
+        'Package: gobject-introspection' \
+        "Version: ${GI_VER}" \
+        'Architecture: amd64' \
+        'Multi-Arch: foreign' \
+        'Maintainer: fake <cross@local>' \
+        'Description: dummy gobject-introspection for amd64 cross builds' \
+        > /tmp/fake-gi/DEBIAN/control \
+    && dpkg-deb --build /tmp/fake-gi "/tmp/gobject-introspection_${GI_VER}_amd64.deb" \
+    && dpkg -i "/tmp/gobject-introspection_${GI_VER}_amd64.deb" \
+    && apt-get install -y --no-install-recommends \
+        libasound2-dev:amd64 \
+        libayatana-appindicator3-dev:amd64 \
+        libdbus-1-dev:amd64 \
+        libgtk-3-dev:amd64 \
+        libpipewire-0.3-dev:amd64 \
+        librsvg2-dev:amd64 \
+        libssl-dev:amd64 \
+        libwebkit2gtk-4.1-dev:amd64 \
+        libx11-dev:amd64 \
+        libxcb1-dev:amd64 \
+        libxdo-dev:amd64 \
+        libxrandr-dev:amd64 \
+        libegl1-mesa-dev:amd64 \
+        libgbm-dev:amd64 \
+        libgl1-mesa-dev:amd64 \
+        libwayland-dev:amd64 \
+    && rm -rf /var/lib/apt/lists/* /tmp/fake-gi /tmp/gobject-introspection_*.deb
+
+# rsproxy 偶发 SSL 失败时回退官方源（本镜像跑在 arm64，rustc 为宿主机架构）
+RUN set -eux; \
+    if ! curl --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 -sSf https://rsproxy.cn/rustup-init.sh -o /tmp/rustup-init.sh; then \
+      echo "rsproxy rustup-init failed, falling back to official"; \
+      curl --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh; \
+      unset RUSTUP_DIST_SERVER RUSTUP_UPDATE_ROOT; \
+    fi; \
+    sh /tmp/rustup-init.sh -y --default-toolchain stable; \
+    rm -f /tmp/rustup-init.sh; \
+    rustup target add x86_64-unknown-linux-gnu
+
+RUN mkdir -p /root/.cargo \
+    && printf '%s\n' \
+        '[source.crates-io]' \
+        'replace-with = "rsproxy-sparse"' \
+        '[source.rsproxy]' \
+        'registry = "https://rsproxy.cn/crates.io-index"' \
+        '[source.rsproxy-sparse]' \
+        'registry = "sparse+https://rsproxy.cn/index/"' \
+        '' \
+        '[target.x86_64-unknown-linux-gnu]' \
+        'linker = "x86_64-linux-gnu-gcc"' \
+        > /root/.cargo/config.toml \
+    && cargo install tauri-cli --locked --version "^2"
+
+WORKDIR /work

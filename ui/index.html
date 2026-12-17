@@ -136,8 +136,8 @@
 
                 <button class="btn-login" id="btn-login" type="submit" data-i18n="登录">登录</button>
 
-                <button class="btn-quick-register" id="btn-quick-register" type="button" data-i18n="一键注册">
-                  一键注册
+                <button class="btn-quick-register" id="btn-quick-register" type="button" data-i18n="注册">
+                  注册
                 </button>
 
                 <p class="token-hint" data-i18n-html="点击 {link} 获取 token">
@@ -667,9 +667,34 @@
           </div>
         </div>
         <div class="modal modal-register-progress" id="modal-register-progress" hidden>
-          <h3 id="register-progress-title" data-i18n="正在注册">正在注册</h3>
-          <p class="modal-desc" id="register-progress-desc" data-i18n="正在创建 webrpc 账户，请稍候…">正在创建 webrpc 账户，请稍候…</p>
-          <div id="register-progress-body">
+          <h3 id="register-progress-title" data-i18n="注册">注册</h3>
+          <p class="modal-desc" id="register-progress-desc" data-i18n="使用真实邮箱注册 webrpc 账号，领取试用 Token">
+            使用真实邮箱注册 webrpc 账号，领取试用 Token
+          </p>
+
+          <form id="register-form" class="register-form" autocomplete="on">
+            <div class="field">
+              <label for="register-email" data-i18n="邮箱">邮箱</label>
+              <input id="register-email" name="email" type="email" autocomplete="email" maxlength="128" data-i18n-placeholder="you@example.com" placeholder="you@example.com" />
+            </div>
+            <div class="field">
+              <label for="register-code" data-i18n="邮箱验证码">邮箱验证码</label>
+              <div class="register-code-row">
+                <input id="register-code" name="code" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" data-i18n-placeholder="6 位数字" placeholder="6 位数字" />
+                <button type="button" class="btn-send-code" id="register-send-code" data-i18n="发送验证码">发送验证码</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="register-password" data-i18n="密码">密码</label>
+              <input id="register-password" name="password" type="password" autocomplete="new-password" maxlength="128" data-i18n-placeholder="8～128 位" placeholder="8～128 位" />
+            </div>
+            <div class="field">
+              <label for="register-password-confirm" data-i18n="确认密码">确认密码</label>
+              <input id="register-password-confirm" name="passwordConfirm" type="password" autocomplete="new-password" maxlength="128" data-i18n-placeholder="再次输入密码" placeholder="再次输入密码" />
+            </div>
+          </form>
+
+          <div id="register-progress-body" hidden>
             <ul class="register-progress-steps" id="register-progress-steps">
               <li data-step="register" data-i18n="创建账户">创建账户</li>
               <li data-step="login" data-i18n="登录控制台">登录控制台</li>
@@ -677,18 +702,16 @@
             </ul>
             <div class="register-progress-spinner" id="register-progress-spinner" aria-hidden="true"></div>
           </div>
+
           <div class="register-success-panel" id="register-success-panel" hidden>
-            <p class="register-success-desc" data-i18n="注册成功！Token、密码与认证口令已填入下方登录框，请确认后登录。">
-              注册成功！Token、密码与认证口令已填入下方登录框，请确认后登录。
+            <p class="register-success-desc" data-i18n="注册成功！Token 已领取并填入登录框，请设置认证口令后登录。">
+              注册成功！Token 已领取并填入登录框，请设置认证口令后登录。
             </p>
+            <p class="register-success-countdown" id="register-success-countdown"></p>
             <dl class="register-success-meta">
               <div class="register-success-row">
                 <dt>Token</dt>
                 <dd id="register-success-token">—</dd>
-              </div>
-              <div class="register-success-row">
-                <dt data-i18n="认证口令">认证口令</dt>
-                <dd id="register-success-passphrase">—</dd>
               </div>
               <div class="register-success-row">
                 <dt data-i18n="Token 过期时间">Token 过期时间</dt>
@@ -696,10 +719,13 @@
               </div>
             </dl>
           </div>
+
+          <p class="modal-hint" id="register-progress-hint" hidden></p>
           <p class="modal-error" id="register-progress-error" hidden></p>
           <div class="modal-actions">
-            <button type="button" class="btn-ghost" id="register-progress-later" hidden data-i18n="稍后登录">稍后登录</button>
-            <button type="button" class="btn-primary" id="register-progress-login" hidden data-i18n="立即登录">立即登录</button>
+            <button type="button" class="btn-ghost" id="register-progress-cancel" data-i18n="返回登录">返回登录</button>
+            <button type="button" class="btn-primary" id="register-progress-submit" data-i18n="注册">注册</button>
+            <button type="button" class="btn-primary" id="register-progress-go-login" hidden data-i18n="去登录">去登录</button>
             <button type="button" class="btn-primary" id="register-progress-close" hidden data-i18n="关闭">关闭</button>
           </div>
         </div>

@@ -1,0 +1,37 @@
+# Nested / local Git metadata & credentials — never publish
+# （仓库根目录的 .git/ 本身不会被 git 跟踪；这里防止嵌套仓库、拷贝进来的 .git、本地凭据被误加）
+.git/
+**/.git/
+.gitconfig
+**/.gitconfig
+.git-credentials
+**/.git-credentials
+.git-credentials.d/
+**/.git-credentials.d/
+.gitsecret/
+**/.gitsecret/
+
+# Apple Developer ID / certificates — never commit
+/signing/
+signing/**
+*.p12
+*.pem
+*.cer
+*.certSigningRequest
+*.mobileprovision
+
+# Local build / release / notarize scripts (contain signing identity & paths)
+/scripts/
+/build-all.sh
+/build-tauri.sh
+
+# Local build / release artifacts
+dist/
+dist-tauri/
+release-assets/
+src-tauri/target/
+*.dmg
+*.app.zip
+File2File-*.zip
+File2File-*.deb
+File2File-*.exe

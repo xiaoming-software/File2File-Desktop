@@ -3,6 +3,8 @@ identifier = "allow-portal"
 description = "Allow webrpc portal auto register and token expiry refresh"
 commands.allow = [
   "webrpc_auto_register",
+  "webrpc_register_with_code",
+  "portal_send_register_code",
   "portal_quick_register_quota",
   "portal_link_get",
   "portal_link_save",

@@ -85,10 +85,23 @@
   const registerProgressBody = document.getElementById("register-progress-body");
   const registerSuccessPanel = document.getElementById("register-success-panel");
   const registerSuccessToken = document.getElementById("register-success-token");
-  const registerSuccessPassphrase = document.getElementById("register-success-passphrase");
   const registerSuccessExpiry = document.getElementById("register-success-expiry");
-  const registerProgressLogin = document.getElementById("register-progress-login");
-  const registerProgressLater = document.getElementById("register-progress-later");
+  const registerSuccessCountdown = document.getElementById("register-success-countdown");
+  const registerForm = document.getElementById("register-form");
+  const registerEmailInput = document.getElementById("register-email");
+  const registerCodeInput = document.getElementById("register-code");
+  const registerPasswordInput = document.getElementById("register-password");
+  const registerPasswordConfirmInput = document.getElementById("register-password-confirm");
+  const registerSendCodeBtn = document.getElementById("register-send-code");
+  const registerProgressHint = document.getElementById("register-progress-hint");
+  const registerProgressCancel = document.getElementById("register-progress-cancel");
+  const registerProgressSubmit = document.getElementById("register-progress-submit");
+  const registerProgressGoLogin = document.getElementById("register-progress-go-login");
+  let registerCodeCooldownTimer = null;
+  let registerSuccessCountdownTimer = null;
+  let registerCodeCooldownLeft = 0;
+  let registerSuccessCountdownLeft = 0;
+  let registerCodeSending = false;
   const accountItemTokenExpiry = document.getElementById("account-item-token-expiry");
   const infoTokenExpiry = document.getElementById("info-token-expiry");
   const accountRenewBanner = document.getElementById("account-renew-banner");
@@ -411,7 +424,9 @@
     "若尚未部署网盘服务端，请先{link}，在家里的 NAS 或电脑上安装并保持运行。然后输入服务端 webrpc Token；认证口令可留空，连接时仍可修改。";
   const P2PSSH_SERVER_HINT_KEY =
     "若尚未部署 SSH 转发服务端，请先{link}，在目标设备上安装并保持运行。然后输入服务端 webrpc Token；认证口令可留空，连接时仍可修改。";
-  const REGISTER_TIMEOUT_MS = 30000;
+  const REGISTER_TIMEOUT_MS = 45000;
+  const REGISTER_CODE_COOLDOWN_SEC = 60;
+  const REGISTER_SUCCESS_COUNTDOWN_SEC = 10;
   /** Fractions of available sidebar height for chat / drive; ssh = remainder. */
   let sidebarSplitRatios = { chat: 0.34, drive: 0.33 };
   let sidebarSplitDragging = null;
@@ -1710,7 +1725,6 @@
   }
 
   loadSavedAccounts();
-  refreshQuickRegisterQuota();
   bindTokenDropdown();
   [tokenInput, passwordInput, passphraseInput].forEach(function (el) {
     if (el) el.addEventListener("input", hideLoginError);
@@ -1724,16 +1738,28 @@
   });
   if (quickRegisterBtn) {
     if (!isTauri()) quickRegisterBtn.hidden = true;
-    quickRegisterBtn.addEventListener("click", startQuickRegister);
+    quickRegisterBtn.addEventListener("click", openRegisterModal);
   }
   if (registerProgressClose) {
     registerProgressClose.addEventListener("click", closeRegisterProgressModal);
   }
-  if (registerProgressLogin) {
-    registerProgressLogin.addEventListener("click", confirmRegisterLogin);
+  if (registerProgressCancel) {
+    registerProgressCancel.addEventListener("click", closeRegisterProgressModal);
   }
-  if (registerProgressLater) {
-    registerProgressLater.addEventListener("click", closeRegisterProgressModal);
+  if (registerProgressSubmit) {
+    registerProgressSubmit.addEventListener("click", submitRegisterForm);
+  }
+  if (registerProgressGoLogin) {
+    registerProgressGoLogin.addEventListener("click", goLoginAfterRegister);
+  }
+  if (registerSendCodeBtn) {
+    registerSendCodeBtn.addEventListener("click", sendRegisterCode);
+  }
+  if (registerForm) {
+    registerForm.addEventListener("submit", function (event) {
+      event.preventDefault();
+      submitRegisterForm();
+    });
   }
   if (accountRenewBtn) {
     accountRenewBtn.addEventListener("click", openRenewDialog);
@@ -1778,7 +1804,9 @@
     syncPasswordToggleLabel("toggle-connect-pass", connectPeerPass, "显示认证口令", "隐藏认证口令");
     if (loginBtn) setLoggingIn(!!loginBtn.disabled && pageLogin && !pageLogin.hidden);
     renderTokenDropdown();
-    refreshQuickRegisterQuota();
+    if (quickRegisterBtn) quickRegisterBtn.textContent = t("注册");
+    refreshRegisterCodeButton();
+    refreshRegisterSuccessCountdown();
     if (!state.user) return;
     if (infoPassphrase && state.user) {
       infoPassphrase.textContent = state.user.passphrase ? state.user.passphrase : t("未设置");
@@ -1799,41 +1827,131 @@
     return text.slice(0, 8) + "…" + text.slice(-4);
   }
 
-  function generatePassphrase() {
-    let out = "";
-    for (let i = 0; i < 10; i += 1) {
-      out += String(Math.floor(Math.random() * 10));
-    }
-    return out;
-  }
-
   function updateRegisterProgressDesc(step) {
     if (!registerProgressDesc) return;
     if (step === "register") registerProgressDesc.textContent = t("正在创建 webrpc 账户…");
     else if (step === "login") registerProgressDesc.textContent = t("正在登录控制台…");
     else if (step === "tokens") registerProgressDesc.textContent = t("正在领取免费 Token…");
-    else if (step === "done") registerProgressDesc.textContent = t("注册成功！Token、密码与认证口令已填入下方登录框，请确认后登录。");
+    else if (step === "done") registerProgressDesc.textContent = t("注册成功！Token 已领取并填入登录框，请设置认证口令后登录。");
     else registerProgressDesc.textContent = t("正在创建 webrpc 账户，请稍候…");
   }
 
-  function resetRegisterProgressModal() {
-    state.registerPending = null;
-    if (registerProgressTitle) registerProgressTitle.textContent = t("正在注册");
-    updateRegisterProgressDesc("register");
-    if (registerProgressBody) registerProgressBody.hidden = false;
-    if (registerSuccessPanel) registerSuccessPanel.hidden = true;
-    if (registerProgressError) {
+  function setRegisterHint(message) {
+    if (!registerProgressHint) return;
+    if (!message) {
+      registerProgressHint.hidden = true;
+      registerProgressHint.textContent = "";
+      return;
+    }
+    registerProgressHint.textContent = message;
+    registerProgressHint.hidden = false;
+  }
+
+  function setRegisterError(message) {
+    if (!registerProgressError) return;
+    if (!message) {
       registerProgressError.hidden = true;
       registerProgressError.textContent = "";
+      return;
     }
-    if (registerProgressLogin) registerProgressLogin.hidden = true;
-    if (registerProgressLater) registerProgressLater.hidden = true;
+    registerProgressError.textContent = message;
+    registerProgressError.hidden = false;
+  }
+
+  function clearRegisterSuccessTimer() {
+    if (registerSuccessCountdownTimer) {
+      window.clearInterval(registerSuccessCountdownTimer);
+      registerSuccessCountdownTimer = null;
+    }
+    registerSuccessCountdownLeft = 0;
+  }
+
+  function refreshRegisterCodeButton() {
+    if (!registerSendCodeBtn) return;
+    if (registerCodeCooldownLeft > 0) {
+      registerSendCodeBtn.disabled = true;
+      registerSendCodeBtn.textContent = t("重新发送（{s}秒）", { s: registerCodeCooldownLeft });
+      return;
+    }
+    registerSendCodeBtn.disabled = registerCodeSending;
+    registerSendCodeBtn.textContent = t("发送验证码");
+  }
+
+  function refreshRegisterSuccessCountdown() {
+    if (!registerSuccessCountdown) return;
+    if (registerSuccessCountdownLeft <= 0) {
+      registerSuccessCountdown.textContent = "";
+      return;
+    }
+    registerSuccessCountdown.textContent = t("{s} 秒后返回登录", { s: registerSuccessCountdownLeft });
+  }
+
+  function startRegisterCodeCooldown() {
+    registerCodeCooldownLeft = REGISTER_CODE_COOLDOWN_SEC;
+    if (registerCodeCooldownTimer) window.clearInterval(registerCodeCooldownTimer);
+    refreshRegisterCodeButton();
+    registerCodeCooldownTimer = window.setInterval(function () {
+      registerCodeCooldownLeft -= 1;
+      if (registerCodeCooldownLeft <= 0) {
+        registerCodeCooldownLeft = 0;
+        window.clearInterval(registerCodeCooldownTimer);
+        registerCodeCooldownTimer = null;
+      }
+      refreshRegisterCodeButton();
+    }, 1000);
+  }
+
+  function registerEmailValue() {
+    return registerEmailInput ? registerEmailInput.value.trim().toLowerCase() : "";
+  }
+
+  function isValidRegisterEmail(email) {
+    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 128;
+  }
+
+  function showRegisterFormMode() {
+    if (registerForm) registerForm.hidden = false;
+    if (registerProgressBody) registerProgressBody.hidden = true;
+    if (registerSuccessPanel) registerSuccessPanel.hidden = true;
+    if (registerProgressCancel) registerProgressCancel.hidden = false;
+    if (registerProgressSubmit) {
+      registerProgressSubmit.hidden = false;
+      registerProgressSubmit.disabled = false;
+    }
+    if (registerProgressGoLogin) registerProgressGoLogin.hidden = true;
     if (registerProgressClose) registerProgressClose.hidden = true;
+    setRegisterProgressBusy(false);
+    if (registerProgressTitle) registerProgressTitle.textContent = t("注册");
+    if (registerProgressDesc) {
+      registerProgressDesc.hidden = false;
+      registerProgressDesc.textContent = t("使用真实邮箱注册 webrpc 账号，领取试用 Token");
+    }
+    refreshRegisterCodeButton();
+  }
+
+  function showRegisterProgressMode() {
+    clearRegisterSuccessTimer();
+    if (registerForm) registerForm.hidden = true;
+    if (registerProgressBody) registerProgressBody.hidden = false;
+    if (registerSuccessPanel) registerSuccessPanel.hidden = true;
+    if (registerProgressCancel) registerProgressCancel.hidden = true;
+    if (registerProgressSubmit) {
+      registerProgressSubmit.hidden = true;
+      registerProgressSubmit.disabled = true;
+    }
+    if (registerProgressGoLogin) registerProgressGoLogin.hidden = true;
+    if (registerProgressClose) registerProgressClose.hidden = true;
+    setRegisterError("");
+    setRegisterHint("");
     setRegisterProgressBusy(true);
+    if (registerProgressDesc) registerProgressDesc.hidden = false;
+    if (registerProgressTitle) registerProgressTitle.textContent = t("正在注册");
     setRegisterStep("register");
   }
 
   function setRegisterStep(step) {
+    if (registerSuccessPanel && !registerSuccessPanel.hidden) return;
+    if (registerForm && !registerForm.hidden) return;
     if (!registerProgressSteps) return;
     const order = ["register", "login", "tokens", "done"];
     const idx = order.indexOf(step);
@@ -1851,10 +1969,13 @@
     updateRegisterProgressDesc(step);
   }
 
-  function openRegisterProgressModal() {
-    if (!modalRoot || !modalRegisterProgress) return;
-    resetRegisterProgressModal();
-    if (quickRegisterBtn) quickRegisterBtn.disabled = true;
+  function openRegisterModal() {
+    if (!isTauri() || !modalRoot || !modalRegisterProgress) return;
+    if (loginBtn && loginBtn.disabled) return;
+    clearRegisterSuccessTimer();
+    setRegisterError("");
+    setRegisterHint("");
+    showRegisterFormMode();
     modalRoot.hidden = false;
     modalRegisterProgress.hidden = false;
   }
@@ -1863,81 +1984,170 @@
     if (registerProgressSpinner) registerProgressSpinner.hidden = !busy;
   }
 
-  function failRegisterProgress(message) {
-    setRegisterProgressBusy(false);
-    if (registerProgressTitle) registerProgressTitle.textContent = t("正在注册");
-    if (registerProgressBody) registerProgressBody.hidden = false;
-    if (registerSuccessPanel) registerSuccessPanel.hidden = true;
-    if (registerProgressLogin) registerProgressLogin.hidden = true;
-    if (registerProgressLater) registerProgressLater.hidden = true;
-    registerProgressError.textContent = message;
-    registerProgressError.hidden = false;
-    registerProgressClose.hidden = false;
+  function registerErrorMessage(err) {
+    const text = invokeErrorText(err);
+    if (text.indexOf("invalid-email") >= 0) return t("请输入有效的邮箱地址");
+    if (text.indexOf("invalid-password") >= 0) return t("密码长度应为 8～128 位");
+    if (text.indexOf("invalid-code") >= 0) return t("请输入 6 位数字验证码");
+    if (text.indexOf("register-limit-reached") >= 0) {
+      return t("本机一键注册次数已达上限（2 次）。请前往 webrpc.cn 自行注册。");
+    }
+    if (text.indexOf("register-timeout") >= 0) return t("注册超时，请稍后重试");
+    if (text.indexOf("tokens-not-ready") >= 0) return t("Token 尚未就绪，请稍后重试");
+    if (
+      text.indexOf("network-error") >= 0 ||
+      text.indexOf("parse-error") >= 0 ||
+      text.indexOf("missing-url") >= 0
+    ) {
+      return t("注册失败，请检查网络后重试");
+    }
+    if (text && text !== "[object Object]") return text;
+    return t("注册失败，请检查网络后重试");
   }
 
-  function showRegisterSuccess(result, passphrase) {
-    const deviceToken = result.deviceToken || "";
-    const devicePassword = result.devicePassword || "";
-    const expireTimeMs = Number(result.expireTimeMs) || 0;
-    const credentials = {
-      token: deviceToken,
-      password: devicePassword,
-      passphrase: passphrase,
-    };
+  function sendRegisterCode() {
+    if (!isTauri() || !registerSendCodeBtn) return;
+    if (registerCodeSending || registerCodeCooldownLeft > 0) return;
+    const email = registerEmailValue();
+    if (!isValidRegisterEmail(email)) {
+      setRegisterHint("");
+      setRegisterError(t("请输入有效的邮箱地址"));
+      if (registerEmailInput) registerEmailInput.focus();
+      return;
+    }
+    setRegisterError("");
+    setRegisterHint("");
+    registerCodeSending = true;
+    refreshRegisterCodeButton();
+    tauriInvoke("portal_send_register_code", { email: email })
+      .then(function () {
+        registerCodeSending = false;
+        setRegisterHint(t("验证码已发送，请查收邮箱"));
+        startRegisterCodeCooldown();
+      })
+      .catch(function (err) {
+        registerCodeSending = false;
+        setRegisterError(registerErrorMessage(err));
+        refreshRegisterCodeButton();
+      });
+  }
 
-    tokenInput.value = deviceToken;
-    passwordInput.value = devicePassword;
-    passphraseInput.value = passphrase;
-    saveTokenInput.checked = true;
+  function submitRegisterForm() {
+    if (!isTauri() || !registerProgressSubmit || registerProgressSubmit.disabled) return;
+    const email = registerEmailValue();
+    const code = registerCodeInput ? registerCodeInput.value.trim() : "";
+    const password = registerPasswordInput ? registerPasswordInput.value : "";
+    const confirmPassword = registerPasswordConfirmInput ? registerPasswordConfirmInput.value : "";
+    if (!isValidRegisterEmail(email)) {
+      setRegisterHint("");
+      setRegisterError(t("请输入有效的邮箱地址"));
+      if (registerEmailInput) registerEmailInput.focus();
+      return;
+    }
+    if (!/^\d{6}$/.test(code)) {
+      setRegisterHint("");
+      setRegisterError(t("请输入 6 位数字验证码"));
+      if (registerCodeInput) registerCodeInput.focus();
+      return;
+    }
+    if (password.length < 8 || password.length > 128) {
+      setRegisterHint("");
+      setRegisterError(t("密码长度应为 8～128 位"));
+      if (registerPasswordInput) registerPasswordInput.focus();
+      return;
+    }
+    if (password !== confirmPassword) {
+      setRegisterHint("");
+      setRegisterError(t("两次输入的密码不一致"));
+      if (registerPasswordConfirmInput) registerPasswordConfirmInput.focus();
+      return;
+    }
+    setRegisterError("");
+    setRegisterHint("");
+    registerProgressSubmit.disabled = true;
+    showRegisterProgressMode();
+    withRegisterTimeout(
+      tauriInvoke("webrpc_register_with_code", {
+        email: email,
+        password: password,
+        code: code,
+      })
+    )
+      .then(function (result) {
+        showRegisterSuccess(result);
+      })
+      .catch(function (err) {
+        showRegisterFormMode();
+        setRegisterError(registerErrorMessage(err));
+      });
+  }
+
+  function showRegisterSuccess(result) {
+    const deviceToken = (result && result.deviceToken) || "";
+    const devicePassword = (result && result.devicePassword) || "";
+    const expireTimeMs = Number(result && result.expireTimeMs) || 0;
+
+    if (tokenInput) tokenInput.value = deviceToken;
+    if (passwordInput) passwordInput.value = devicePassword;
+    if (passphraseInput) passphraseInput.value = "";
+    if (saveTokenInput) saveTokenInput.checked = true;
+    hideLoginError();
 
     state.portalLink = {
       autoRegistered: true,
       tokenExpireMs: expireTimeMs,
     };
     state.portalExpiryMs = expireTimeMs;
-    state.registerPending = credentials;
+    state.registerPending = null;
 
+    if (registerCodeInput) registerCodeInput.value = "";
+    if (registerPasswordInput) registerPasswordInput.value = "";
+    if (registerPasswordConfirmInput) registerPasswordConfirmInput.value = "";
+
+    if (registerForm) registerForm.hidden = true;
     setRegisterStep("done");
     setRegisterProgressBusy(false);
-    if (registerProgressTitle) registerProgressTitle.textContent = t("注册成功");
     if (registerProgressBody) registerProgressBody.hidden = true;
     if (registerSuccessPanel) registerSuccessPanel.hidden = false;
     if (registerSuccessToken) registerSuccessToken.textContent = maskToken(deviceToken);
-    if (registerSuccessPassphrase) registerSuccessPassphrase.textContent = passphrase;
     if (registerSuccessExpiry) {
       registerSuccessExpiry.textContent = expireTimeMs > 0 ? formatDateTime(expireTimeMs) : "—";
     }
-    if (registerProgressLogin) registerProgressLogin.hidden = false;
-    if (registerProgressLater) registerProgressLater.hidden = false;
+    if (registerProgressTitle) registerProgressTitle.textContent = t("注册成功");
+    if (registerProgressDesc) registerProgressDesc.hidden = true;
+    if (registerProgressCancel) registerProgressCancel.hidden = true;
+    if (registerProgressSubmit) registerProgressSubmit.hidden = true;
     if (registerProgressClose) registerProgressClose.hidden = true;
-    updateRegisterProgressDesc("done");
+    if (registerProgressGoLogin) registerProgressGoLogin.hidden = false;
+    setRegisterError("");
+    setRegisterHint("");
+    startRegisterSuccessCountdown();
   }
 
-  function confirmRegisterLogin() {
-    const credentials = state.registerPending;
+  function startRegisterSuccessCountdown() {
+    clearRegisterSuccessTimer();
+    registerSuccessCountdownLeft = REGISTER_SUCCESS_COUNTDOWN_SEC;
+    refreshRegisterSuccessCountdown();
+    registerSuccessCountdownTimer = window.setInterval(function () {
+      registerSuccessCountdownLeft -= 1;
+      if (registerSuccessCountdownLeft <= 0) {
+        closeRegisterProgressModal();
+        return;
+      }
+      refreshRegisterSuccessCountdown();
+    }, 1000);
+  }
+
+  function goLoginAfterRegister() {
     closeRegisterProgressModal();
-    if (!credentials || !credentials.token || !credentials.password) return;
-    hideLoginError();
-    setLoggingIn(true);
-    authenticate(credentials)
-      .then(function () {
-        return persistAccount(credentials).catch(function () {});
-      })
-      .then(function () {
-        passwordInput.value = "";
-        passphraseInput.value = "";
-        enterWorkspace(credentials);
-      })
-      .catch(function () {
-        showLoginError(t("登陆失败,请检查网络或者token与密码是否正确"));
-        setLoggingIn(false);
-      });
   }
 
   function closeRegisterProgressModal() {
+    clearRegisterSuccessTimer();
+    refreshRegisterSuccessCountdown();
     setRegisterProgressBusy(false);
     state.registerPending = null;
-    refreshQuickRegisterQuota();
+    if (registerProgressSubmit) registerProgressSubmit.disabled = false;
     if (modalRegisterProgress) modalRegisterProgress.hidden = true;
     if (
       modalRoot &&
@@ -1955,38 +2165,6 @@
     }
   }
 
-  function registerErrorMessage(err) {
-    const text = invokeErrorText(err);
-    if (text.indexOf("register-limit-reached") >= 0) {
-      return t("本机一键注册次数已达上限（2 次）。请前往 webrpc.cn 自行注册。");
-    }
-    if (text.indexOf("register-timeout") >= 0) return t("注册超时，请稍后重试");
-    if (text.indexOf("tokens-not-ready") >= 0) return t("Token 尚未就绪，请稍后重试");
-    return t("注册失败，请检查网络后重试");
-  }
-
-  function applyQuickRegisterQuota(quota) {
-    if (!quickRegisterBtn) return;
-    const remaining = quota && typeof quota.remaining === "number" ? quota.remaining : 0;
-    const limited = remaining <= 0;
-    quickRegisterBtn.disabled = limited;
-    quickRegisterBtn.title = limited
-      ? t("本机一键注册次数已达上限（2 次）。请前往 webrpc.cn 自行注册。")
-      : "";
-    if (limited) {
-      quickRegisterBtn.textContent = t("一键注册已达上限");
-    } else if (window.F2F_I18N) {
-      quickRegisterBtn.textContent = t("一键注册");
-    }
-  }
-
-  function refreshQuickRegisterQuota() {
-    if (!isTauri() || !quickRegisterBtn) return Promise.resolve();
-    return tauriInvoke("portal_quick_register_quota")
-      .then(applyQuickRegisterQuota)
-      .catch(function () {});
-  }
-
   function withRegisterTimeout(promise) {
     return new Promise(function (resolve, reject) {
       var timer = window.setTimeout(function () {
@@ -2002,28 +2180,6 @@
           reject(err);
         }
       );
-    });
-  }
-
-  function startQuickRegister() {
-    if (!isTauri() || !quickRegisterBtn || quickRegisterBtn.disabled || loginBtn.disabled) return;
-    refreshQuickRegisterQuota().then(function () {
-      if (quickRegisterBtn.disabled) {
-        showLoginError(t("本机一键注册次数已达上限（2 次）。请前往 webrpc.cn 自行注册。"));
-        return;
-      }
-      quickRegisterBtn.disabled = true;
-      openRegisterProgressModal();
-      const passphrase = generatePassphrase();
-      withRegisterTimeout(tauriInvoke("webrpc_auto_register"))
-        .then(function (result) {
-          showRegisterSuccess(result, passphrase);
-          refreshQuickRegisterQuota();
-        })
-        .catch(function (err) {
-          failRegisterProgress(registerErrorMessage(err));
-          refreshQuickRegisterQuota();
-        });
     });
   }
 
