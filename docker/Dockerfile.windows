@@ -47,7 +47,7 @@ RUN mkdir -p /root/.cargo \
         > /root/.cargo/config.toml \
     && rustup target add x86_64-pc-windows-msvc \
     && cargo install tauri-cli --locked --version "^2" \
-    && cargo install cargo-xwin --locked
+    && cargo install cargo-xwin --locked --version 0.25.0
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         gcc-mingw-w64-x86-64 \
@@ -58,7 +58,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         'linker = "x86_64-w64-mingw32-gcc"' \
         >> /root/.cargo/config.toml
 
-# 覆盖写入 cargo 配置：静态链 MinGW 运行库，exe 不依赖 libgcc / pthread dll
+# 覆盖写入 cargo 配置：
+# - gnu：静态链 MinGW 运行库
+# - msvc：静态链 VC 运行库，exe 不依赖 VCRUNTIME140.dll
 RUN printf '%s\n' \
         '[source.crates-io]' \
         'replace-with = "rsproxy-sparse"' \
@@ -70,6 +72,9 @@ RUN printf '%s\n' \
         '[target.x86_64-pc-windows-gnu]' \
         'linker = "x86_64-w64-mingw32-gcc"' \
         'rustflags = ["-C","target-feature=+crt-static","-C","link-arg=-static-libgcc"]' \
+        '' \
+        '[target.x86_64-pc-windows-msvc]' \
+        'rustflags = ["-C","target-feature=+crt-static"]' \
         > /root/.cargo/config.toml
 
 WORKDIR /work

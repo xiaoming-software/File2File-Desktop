@@ -1,0 +1,4 @@
+# Windows MSVC：把 VC 运行库静态链进 exe，避免干净系统缺 VCRUNTIME140.dll 无法启动。
+# UCRT（api-ms-win-crt-*）仍走 Windows 10+ 自带组件。
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
